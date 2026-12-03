@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Track Rush — 3-Lane Endless Runner</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    body {
+      background: #111827;
+      color: #f9fafb;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 16px;
+      user-select: none;
+    }
+
+    .hud {
+      width: 100%;
+      max-width: 480px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #1f2937;
+      padding: 12px 16px;
+      border-radius: 12px 12px 0 0;
+      border: 1px solid #374151;
+      border-bottom: none;
+      font-weight: 700;
+      font-size: 15px;
+    }
+
+    .hud span.coins {
+      color: #fbbf24;
+    }
+
+    .hud span.best {
+      color: #34d399;
+    }
+
+    .game-wrapper {
+      position: relative;
+      width: 100%;
+      max-width: 480px;
+      aspect-ratio: 3 / 4;
+      border: 1px solid #374151;
+      border-radius: 0 0 12px 12px;
+      overflow: hidden;
+      background: #1e293b;
+      touch-action: none;
+    }
+
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(17, 24, 39, 0.82);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      gap: 14px;
+    }
+
+    .overlay.hidden {
+      display: none;
+    }
+
+    .overlay h1 {
+      font-size: 28px;
+      letter-spacing: 0.5px;
+    }
+
+    .overlay p {
+      color: #d1d5db;
+      font-size: 14px;
+      max-width: 320px;
+      line-height: 1.5;
+    }
+
+    button {
+      background: #ef4444;
+      color: #fff;
+      border: none;
+      padding: 12px 24px;
+      font-size: 16px;
+      font-weight: 700;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: transform 0.1s ease, background 0.15s ease;
+    }
+
+    button:hover {
+      background: #dc2626;
+    }
+
+    button:active {
+      transform: scale(0.97);
+    }
+
+    .controls-hint {
+      margin-top: 12px;
+      font-size: 13px;
+      color: #9ca3af;
+      text-align: center;
+      max-width: 480px;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div>SCORE: <span id="score">0</span></div>
+    <div class="coins">COINS: <span id="coins">0</span></div>
+    <div class="best">BEST: <span id="best">0</span></div>
+  </div>
+
+  <div class="game-wrapper">
+    <canvas id="gameCanvas" width="480" height="640"></canvas>
+
+    <div id="startScreen" class="overlay">
+      <h1>TRACK RUSH</h1>
+      <p>Switch lanes, jump over low obstacles, and roll under overhead barriers. Swipe on mobile or use arrow/WASD keys.</p>
+      <button id="startBtn">Start Run</button>
+    </div>
+
+    <div id="gameOverScreen" class="overlay hidden">
+      <h1>GAME OVER</h1>
+      <p id="finalStats">Score: 0 | Coins: 0</p>
+      <button id="restartBtn">Run Again</button>
+    </div>
+  </div>
+
+  <div class="controls-hint">
+    <strong>Desktop:</strong> ← / → or A / D to switch lanes · ↑ or W to jump · ↓ or S to roll<br />
+    <strong>Mobile:</strong> Swipe left, right, up, or down
+  </div>
+
+  <script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+
+    const scoreEl = document.getElementById("score");
+    const coinsEl = document.getElementById("coins");
+    const bestEl = document.getElementById("best");
+    const startScreen = document.getElementById("startScreen");
+    const gameOverScreen = document.getElementById("gameOverScreen");
+    const finalStatsEl = document.getElementById("finalStats");
+    const startBtn = document.getElementById("startBtn");
+    const restartBtn = document.getElementById("restartBtn");
+
+    const WIDTH = canvas.width;
+    const HEIGHT = canvas.height;
+    const GROUND_Y = HEIGHT - 110;
+    const LANE_CENTERS = [WIDTH * 0.22, WIDTH * 0.5, WIDTH * 0.78];
+
+    let bestScore = Number(localStorage.getItem("trackRushBest") || 0);
+    bestEl.textContent = bestScore;
+
+    let gameState = "start"; // "start" | "playing" | "gameover"
+    let lastTime = 0;
+    let speed = 340; // px per second
+    let distance = 0;
+    let score = 0;
+    let coinsCollected = 0;
+    let stripeOffset = 0;
+    let spawnTimer = 0;
+
+    const player = {
+      lane: 1,
+      x: LANE_CENTERS[1],
+      y: GROUND_Y,
+      vy: 0,
+      width: 42,
+      normalHeight: 64,
+      rollHeight: 32,
+      height: 64,
+      isJumping: false,
+      isRolling: false,
+      rollTimer: 0,
+      color: "#38bdf8"
+    };
+
+    let obstacles = [];
+    let coins = [];
+
+    function resetGame() {
+      speed = 340;
+      distance = 0;
+      score = 0;
+      coinsCollected = 0;
+      stripeOffset = 0;
+      spawnTimer = 0.8;
+
+      player.lane = 1;
+      player.x = LANE_CENTERS[1];
+      player.y = GROUND_Y;
+      player.vy = 0;
+      player.height = player.normalHeight;
+      player.isJumping = false;
+      player.isRolling = false;
+      player.rollTimer = 0;
+
+      obstacles = [];
+      coins = [];
+
+      scoreEl.textContent = "0";
+      coinsEl.textContent = "0";
+    }
+
+    function startGame() {
+      resetGame();
+      gameState = "playing";
+      startScreen.classList.add("hidden");
+      gameOverScreen.classList.add("hidden");
+      lastTime = performance.now();
+      requestAnimationFrame(loop);
+    }
+
+    function endGame() {
+      gameState = "gameover";
+      if (score > bestScore) {
+        bestScore = score;
+        localStorage.setItem("trackRushBest", String(bestScore));
+        bestEl.textContent = bestScore;
+      }
+      finalStatsEl.textContent = `Score: ${score} | Coins: ${coinsCollected}`;
+      gameOverScreen.classList.remove("hidden");
+    }
+
+    function moveLane(dir) {
+      if (gameState !== "playing") return;
+      player.lane = Math.max(0, Math.min(2, player.lane + dir));
+    }
+
+    function jump() {
+      if (gameState !== "playing") return;
+      if (!player.isJumping) {
+        player.isJumping = true;
+        player.isRolling = false;
+        player.height = player.normalHeight;
+        player.vy = -680;
+      }
+    }
+
+    function roll() {
+      if (gameState !== "playing") return;
+      if (player.isJumping) {
+        // Fast-fall if mid-air
+        player.vy = Math.max(player.vy, 550);
+      }
+      player.isRolling = true;
+      player.rollTimer = 0.65;
+      player.height = player.rollHeight;
+    }
+
+    function spawnPattern() {
+      // Types:
+      // "low"     -> jump over (sits on ground)
+      // "high"    -> roll under (floats above ground so standing hits it, rolling passes under)
+      // "barrier" -> tall block (must change lane)
+      const lanes = [0, 1, 2];
+      const primaryLane = lanes[Math.floor(Math.random() * lanes.length)];
+      const rollType = Math.random();
+
+      if (rollType < 0.4) {
+        obstacles.push({
+          lane: primaryLane,
+          type: "low",
+          width: 48,
+          height: 36,
+          y: GROUND_Y - 36
+        });
+        // Place arc/line of coins over or in another lane
+        const coinLane = rollType < 0.2 ? primaryLane : (primaryLane + 1) % 3;
+        const coinY = coinLane === primaryLane ? GROUND_Y - 95 : GROUND_Y - 22;
+        for (let i = 0; i < 3; i++) {
+          coins.push({
+            lane: coinLane,
+            y: coinY - i * 36,
+            radius: 11,
+            collected: false
+          });
+        }
+      } else if (rollType < 0.75) {
+        // Overhead barrier: bottom is 38px above ground, top reaches high
+        obstacles.push({
+          lane: primaryLane,
+          type: "high",
+          width: 54,
+          height: 52,
+          y: GROUND_Y - 90
+        });
+        const coinLane = (primaryLane + 2) % 3;
+        for (let i = 0; i < 3; i++) {
+          coins.push({
+            lane: coinLane,
+            y: GROUND_Y - 22 - i * 38,
+            radius: 11,
+            collected: false
+          });
+        }
+      } else {
+        // Tall train/wall block in one lane
+        obstacles.push({
+          lane: primaryLane,
+          type: "barrier",
+          width: 52,
+          height: 74,
+          y: GROUND_Y - 74
+        });
+        // Optional second barrier in a second lane so at least 1 lane stays open
+        if (Math.random() < 0.5) {
+          const secondLane = (primaryLane + 1) % 3;
+          obstacles.push({
+            lane: secondLane,
+            type: "barrier",
+            width: 52,
+            height: 74,
+            y: GROUND_Y - 74
+          });
+        }
+      }
+    }
+
+    function update(dt) {
+      // Gradually increase speed up to a cap
+      speed = Math.min(760, speed + dt * 9);
+      distance += speed * dt;
+      score = Math.floor(distance / 18) + coinsCollected * 15;
+      scoreEl.textContent = score;
+      coinsEl.textContent = coinsCollected;
+
+      // Animate track lines
+      stripeOffset = (stripeOffset + speed * dt) % 80;
+
+      // Smooth horizontal lane interpolation
+      const targetX = LANE_CENTERS[player.lane];
+      player.x += (targetX - player.x) * Math.min(1, dt * 18);
+
+      // Jump physics
+      if (player.isJumping) {
+        player.vy += 1850 * dt; // gravity
+        player.y += player.vy * dt;
+        if (player.y >= GROUND_Y) {
+          player.y = GROUND_Y;
+          player.vy = 0;
+          player.isJumping = false;
+        }
+      }
+
+      // Roll timer
+      if (player.isRolling) {
+        player.rollTimer -= dt;
+        if (player.rollTimer <= 0) {
+          player.isRolling = false;
+          player.height = player.normalHeight;
+        }
+      }
+
+      // Spawn obstacles & coins
+      spawnTimer -= dt;
+      if (spawnTimer <= 0) {
+        spawnPattern();
+        const minGap = Math.max(0.68, 1.35 - (speed - 340) / 1000);
+        spawnTimer = minGap + Math.random() * 0.35;
+      }
+
+      // Player hitbox (slightly forgiving)
+      const pLeft = player.x - player.width * 0.36;
+      const pRight = player.x + player.width * 0.36;
+      const pBottom = player.y;
+      const pTop = player.y - player.height + 4;
+
+      // Update obstacles
+      for (let i = obstacles.length - 1; i >= 0; i--) {
+        const obs = obstacles[i];
+        obs.y += speed * dt;
+
+        const obsX = LANE_CENTERS[obs.lane];
+        const oLeft = obsX - obs.width * 0.42;
+        const oRight = obsX + obs.width * 0.42;
+        const oTop = obs.y;
+        const oBottom = obs.y + obs.height;
+
+        // Check collision when obstacle passes near player's vertical zone
+        const overlapsX = pRight > oLeft && pLeft < oRight;
+        const overlapsY = pBottom > oTop && pTop < oBottom;
+
+        if (overlapsX && overlapsY) {
+          endGame();
+          return;
+        }
+
+        if (obs.y > HEIGHT + 100) {
+          obstacles.splice(i, 1);
+        }
+      }
+
+      // Update coins
+      for (let i = coins.length - 1; i >= 0; i--) {
+        const coin = coins[i];
+        coin.y += speed * dt;
+
+        const coinX = LANE_CENTERS[coin.lane];
+        const dx = coinX - player.x;
+        const dy = coin.y - (player.y - player.height * 0.5);
+        const hitDist = coin.radius + Math.max(player.width, player.height) * 0.42;
+
+        if (!coin.collected && dx * dx + dy * dy <= hitDist * hitDist) {
+          coin.collected = true;
+          coinsCollected += 1;
+          coinsEl.textContent = coinsCollected;
+        }
+
+        if (coin.collected || coin.y > HEIGHT + 60) {
+          coins.splice(i, 1);
+        }
+      }
+    }
+
+    function draw() {
+      // Sky / background
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+      // Track bed
+      const trackLeft = WIDTH * 0.08;
+      const trackWidth = WIDTH * 0.84;
+      ctx.fillStyle = "#1e293b";
+      ctx.fillRect(trackLeft, 0, trackWidth, HEIGHT);
+
+      // Lane dividers
+      ctx.strokeStyle = "#334155";
+      ctx.lineWidth = 3;
+      [WIDTH * 0.36, WIDTH * 0.64].forEach((dividerX) => {
+        ctx.beginPath();
+        ctx.moveTo(dividerX, 0);
+        ctx.lineTo(dividerX, HEIGHT);
+        ctx.stroke();
+      });
+
+      // Moving sleeper/track stripes
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+      ctx.lineWidth = 2;
+      for (let y = stripeOffset - 80; y < HEIGHT; y += 80) {
+        ctx.beginPath();
+        ctx.moveTo(trackLeft + 10, y);
+        ctx.lineTo(trackLeft + trackWidth - 10, y);
+        ctx.stroke();
+      }
+
+      // Ground line
+      ctx.fillStyle = "#475569";
+      ctx.fillRect(trackLeft, GROUND_Y, trackWidth, 6);
+
+      // Draw coins
+      for (const coin of coins) {
+        const cx = LANE_CENTERS[coin.lane];
+        ctx.fillStyle = "#fbbf24";
+        ctx.beginPath();
+        ctx.arc(cx, coin.y, coin.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = "#fef08a";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      // Draw obstacles
+      for (const obs of obstacles) {
+        const ox = LANE_CENTERS[obs.lane] - obs.width / 2;
+        if (obs.type === "low") {
+          ctx.fillStyle = "#f97316";
+        } else if (obs.type === "high") {
+          ctx.fillStyle = "#a855f7";
+        } else {
+          ctx.fillStyle = "#ef4444";
+        }
+        ctx.beginPath();
+        ctx.roundRect(ox, obs.y, obs.width, obs.height, 6);
+        ctx.fill();
+      }
+
+      // Player shadow on ground
+      const heightAboveGround = Math.max(0, GROUND_Y - player.y);
+      const shadowScale = Math.max(0.35, 1 - heightAboveGround / 220);
+      ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+      ctx.beginPath();
+      ctx.ellipse(player.x, GROUND_Y + 4, 20 * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Draw player
+      const px = player.x - player.width / 2;
+      const py = player.y - player.height;
+      ctx.fillStyle = player.color;
+      ctx.beginPath();
+      ctx.roundRect(px, py, player.width, player.height, 8);
+      ctx.fill();
+
+      // Visor / eyes
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(player.x - 10, py + 10, 8, 6);
+      ctx.fillRect(player.x + 2, py + 10, 8, 6);
+    }
+
+    function loop(now) {
+      if (gameState !== "playing") return;
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      update(dt);
+      draw();
+
+      requestAnimationFrame(loop);
+    }
+
+    // Keyboard controls
+    window.addEventListener("keydown", (e) => {
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "].includes(e.key)) {
+        e.preventDefault();
+      }
+      if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") moveLane(-1);
+      if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") moveLane(1);
+      if (e.key === "ArrowUp" || e.key === "w" || e.key === "W" || e.key === " ") jump();
+      if (e.key === "ArrowDown" || e.key === "s" || e.key === "S") roll();
+    });
+
+    // Touch swipe controls
+    let touchStartX = 0;
+    let touchStartY = 0;
+
+    canvas.addEventListener("touchstart", (e) => {
+      const touch = e.changedTouches[0];
+      touchStartX = touch.clientX;
+      touchStartY = touch.clientY;
+    }, { passive: true });
+
+    canvas.addEventListener("touchend", (e) => {
+      const touch = e.changedTouches[0];
+      const dx = touch.clientX - touchStartX;
+      const dy = touch.clientY - touchStartY;
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+
+      if (Math.max(absX, absY) < 24) return;
+
+      if (absX > absY) {
+        moveLane(dx > 0 ? 1 : -1);
+      } else {
+        if (dy < 0) jump();
+        else roll();
+      }
+    }, { passive: true });
+
+    startBtn.addEventListener("click", startGame);
+    restartBtn.addEventListener("click", startGame);
+
+    // Initial render
+    resetGame();
+    draw();
+  </script>
+</body>
+</html>
